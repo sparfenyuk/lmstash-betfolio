@@ -287,6 +287,49 @@ def test_mcp_cors_preflight_allows_configured_inspector_origin(tmp_path: Path) -
     assert "content-type" in response.headers["access-control-allow-headers"].lower()
 
 
+def test_mcp_cors_preflight_works_with_origin_token(tmp_path: Path) -> None:
+    token = "A" * 43
+    app = create_app(
+        Settings(
+            database_path=tmp_path / "betfolio.sqlite3",
+            origin_token=token,
+            cors_origins=("http://localhost:6274",),
+        )
+    )
+    headers = {"Accept": "application/json, text/event-stream"}
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": "initialize",
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+
+    with TestClient(app) as client:
+        preflight = client.options(
+            "/mcp",
+            headers={
+                "Origin": "http://localhost:6274",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,x-lmstash-origin-token",
+            },
+        )
+        missing = client.post("/mcp", headers=headers, json=initialize)
+        correct = client.post(
+            "/mcp",
+            headers={**headers, "X-LMStash-Origin-Token": token},
+            json=initialize,
+        )
+
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "http://localhost:6274"
+    assert missing.status_code == 401
+    assert correct.status_code == 200
+
+
 def test_mcp_cors_preflight_rejects_unconfigured_origin(tmp_path: Path) -> None:
     app = create_app(
         Settings(

@@ -26,6 +26,8 @@ class LMStashOriginAuthMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         if not self.settings.origin_token or not _is_mcp_path(request.url.path, self.settings):
             return await call_next(request)
+        if request.method == "OPTIONS":
+            return await call_next(request)
         supplied_token = request.headers.get("x-lmstash-origin-token", "")
         if not secrets.compare_digest(
             supplied_token.encode(),
