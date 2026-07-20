@@ -11,5 +11,9 @@ mcp:
   transport: streamable-http
 health:
   path: /healthz
-env:
-  - BETFOLIO_TRUST_MCP_EDGE_AUTH
+storage:
+  - name: data
+    mount_path: /data
+    size_gb: 1
+env: []
+secrets: []

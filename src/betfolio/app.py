@@ -15,7 +15,7 @@ from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, R
 from starlette.templating import Jinja2Templates
 
 from betfolio.auth import AuthError, AuthService
-from betfolio.auth_middleware import BetfolioAuthMiddleware
+from betfolio.auth_middleware import BetfolioAuthMiddleware, LMStashOriginAuthMiddleware
 from betfolio.config import Settings, load_settings
 from betfolio.db import Database
 from betfolio.domain import BetfolioError, BetfolioService, NotFoundError, ValidationError
@@ -464,6 +464,7 @@ def create_app(settings: Settings | None = None) -> Starlette:
             expose_headers=["mcp-session-id"],
         )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
+    app.add_middleware(LMStashOriginAuthMiddleware, settings=settings)
     app.state.betfolio_service = service
     app.state.betfolio_auth = auth
     app.state.fastmcp = mcp

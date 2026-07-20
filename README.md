@@ -15,7 +15,8 @@ when you want development reloads.
 
 Useful runtime settings:
 
-- `BETFOLIO_DB`: SQLite path, default `.betfolio/betfolio.sqlite3`
+- `BETFOLIO_DB`: SQLite path; defaults to `.betfolio/betfolio.sqlite3` locally and
+  `/data/betfolio.sqlite3` in LMStash mode
 - `BETFOLIO_HOST` / `BETFOLIO_PORT`: bind address and port
 - `BETFOLIO_PUBLIC_BASE_URL`: externally reachable base URL used for OAuth metadata
 - `BETFOLIO_MCP_PATH`: MCP endpoint path, default `/mcp`
@@ -28,6 +29,9 @@ Useful runtime settings:
 - `BETFOLIO_LOG_LEVEL`: stdlib log level, default `INFO`
 - `BETFOLIO_TRUST_MCP_EDGE_AUTH`: trust an MCP edge and skip Betfolio bearer verification;
   accepted only with a loopback `BETFOLIO_HOST`
+
+LMStash supplies `LMSTASH_ALLOWED_HOSTS`, `LMSTASH_PUBLIC_URL`,
+`LMSTASH_ORIGIN_TOKEN`, and `PORT`. Do not declare or override these values.
 
 ## ChatGPT MCP Setup
 
@@ -88,25 +92,27 @@ already knows the `betfolio://` URI:
 5. Verify `betfolio://today` and `create_bet` use only the linked account.
 6. Revoke the refresh token through `/oauth/revoke` or reconnect with a new flow.
 
-## LMStash Local-Runner Deployment
+## LMStash Deployment
 
-`.mcpcloud/app.yaml` declares Python 3.12, a frozen `uv` build, the ASGI app,
-Streamable HTTP `/mcp`, and `/healthz`. Import this repository into LMStash, set
-`BETFOLIO_TRUST_MCP_EDGE_AUTH=1`, then deploy with the local runner.
+`.mcpcloud/app.yaml` declares the Python ASGI entrypoint, Streamable HTTP `/mcp`,
+minimal `/healthz`, and one 1 GB durable resource named `data` mounted at `/data`.
 
-Security boundary:
+At runtime:
 
-- LMStash authenticates the public MCP edge.
-- Betfolio skips its second bearer-token check only when
-  `BETFOLIO_TRUST_MCP_EDGE_AUTH` is explicitly enabled.
-- That mode refuses a non-loopback `BETFOLIO_HOST`; the LMStash local runner also
-  starts the ASGI upstream on `127.0.0.1`. Do not override the ASGI bind separately.
-- Without the flag, Betfolio's OAuth bearer-token behavior is unchanged.
+- `LMSTASH_ALLOWED_HOSTS` supplies provider and verified custom hosts.
+- `LMSTASH_PUBLIC_URL` is the canonical public MCP resource URL.
+- `LMSTASH_ORIGIN_TOKEN` authenticates gateway traffic through
+  `X-LMStash-Origin-Token`; missing or incorrect values receive a generic `401`.
+- `/healthz` stays unauthenticated and returns only `ok`.
+- SQLite defaults to `/data/betfolio.sqlite3`.
 
-Persistence boundary: the local runner writes SQLite state inside its managed
-checkout by default. Runtime-local files are temporary, runner-local, and not a
-durable or portable data store. Re-importing, deleting the checkout, or moving to
-another runner can lose that state. Use this proof with disposable example data.
+Without LMStash runtime values, local storage and Betfolio's OAuth bearer-token
+flow remain unchanged. The explicit loopback-only `BETFOLIO_TRUST_MCP_EDGE_AUTH`
+option remains available for manual local-runner use.
+
+The mounted database survives controlled restarts, redeployments, and runtime
+replacement. This contract does not provide backup, replication, or multi-writer
+support.
 
 ## Pivot Workflow
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 from collections.abc import Awaitable, Callable
 from urllib.parse import quote
 
@@ -11,6 +12,28 @@ from starlette.types import ASGIApp
 from betfolio.auth import SESSION_COOKIE_NAME, AuthService, user_context
 from betfolio.config import Settings
 from betfolio.mcp_auth import mcp_scope_context
+
+
+class LMStashOriginAuthMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app: ASGIApp, *, settings: Settings) -> None:
+        super().__init__(app)
+        self.settings = settings
+
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if not self.settings.origin_token or not _is_mcp_path(request.url.path, self.settings):
+            return await call_next(request)
+        supplied_token = request.headers.get("x-lmstash-origin-token", "")
+        if not secrets.compare_digest(
+            supplied_token.encode(),
+            self.settings.origin_token.encode(),
+        ):
+            return Response(status_code=401)
+        request.state.lmstash_origin_authenticated = True
+        return await call_next(request)
 
 
 class BetfolioAuthMiddleware(BaseHTTPMiddleware):
@@ -50,7 +73,10 @@ class BetfolioAuthMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         if request.method == "OPTIONS":
             return await call_next(request)
-        if self.settings.trust_mcp_edge_auth:
+        if (
+            getattr(request.state, "lmstash_origin_authenticated", False)
+            or self.settings.trust_mcp_edge_auth
+        ):
             request.state.user = None
             request.state.oauth_scopes = self.settings.oauth_scopes
             with user_context(None), mcp_scope_context(self.settings.oauth_scopes):
@@ -78,8 +104,7 @@ class BetfolioAuthMiddleware(BaseHTTPMiddleware):
         return response
 
     def _is_mcp_request(self, request: Request) -> bool:
-        mcp_path = self.settings.mcp_path.rstrip("/") or "/"
-        return request.url.path == mcp_path or request.url.path.startswith(f"{mcp_path}/")
+        return _is_mcp_path(request.url.path, self.settings)
 
     def _is_public_path(self, path: str) -> bool:
         if path in {"/login", "/register", "/healthz"}:
@@ -110,3 +135,8 @@ class BetfolioAuthMiddleware(BaseHTTPMiddleware):
                 "/.well-known/",
             )
         )
+
+
+def _is_mcp_path(path: str, settings: Settings) -> bool:
+    mcp_path = settings.mcp_path.rstrip("/") or "/"
+    return path == mcp_path or path.startswith(f"{mcp_path}/")

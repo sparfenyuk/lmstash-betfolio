@@ -26,7 +26,8 @@ def test_lmstash_config_and_no_fly_config() -> None:
     assert "path: /mcp" in config
     assert "transport: streamable-http" in config
     assert "path: /healthz" in config
-    assert "BETFOLIO_TRUST_MCP_EDGE_AUTH" in config
+    assert "storage:\n  - name: data\n    mount_path: /data\n    size_gb: 1" in config
+    assert "fly" not in config.lower()
     assert not (ROOT / "fly.toml").exists()
 
 

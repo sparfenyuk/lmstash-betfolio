@@ -70,6 +70,127 @@ def test_healthz_returns_minimal_status_without_csrf_cookie(web_app) -> None:
     assert CSRF_COOKIE_NAME not in client.cookies
 
 
+def test_lmstash_provider_host_passes_health(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LMSTASH_ALLOWED_HOSTS", '["lmstash.com","provider.example"]')
+    monkeypatch.setenv("LMSTASH_PUBLIC_URL", "https://lmstash.com/apps/example/mcp")
+    monkeypatch.setenv("LMSTASH_ORIGIN_TOKEN", "A" * 43)
+    monkeypatch.setenv("BETFOLIO_DB", str(tmp_path / "betfolio.sqlite3"))
+    app = create_app(load_settings())
+
+    with TestClient(app) as client:
+        health = client.get("/healthz", headers={"host": "provider.example"})
+        unknown = client.get("/healthz", headers={"host": "unknown.example"})
+
+    assert health.status_code == 200
+    assert health.text == "ok"
+    assert unknown.status_code == 400
+
+
+def test_lmstash_origin_token_protects_mcp_and_not_health(tmp_path: Path) -> None:
+    token = "A" * 43
+    settings = Settings(
+        database_path=tmp_path / "betfolio.sqlite3",
+        origin_token=token,
+    )
+    app = create_app(settings)
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": "initialize",
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    headers = {"Accept": "application/json, text/event-stream"}
+
+    with TestClient(app) as client:
+        missing = client.post("/mcp", headers=headers, json=initialize)
+        wrong = client.post(
+            "/mcp",
+            headers={**headers, "X-LMStash-Origin-Token": "B" * 43},
+            json=initialize,
+        )
+        malformed = client.post(
+            "/mcp",
+            headers={**headers, "X-LMStash-Origin-Token": "not-a-token"},
+            json=initialize,
+        )
+        correct = client.post(
+            "/mcp",
+            headers={**headers, "X-LMStash-Origin-Token": token},
+            json=initialize,
+        )
+        health = client.get("/healthz")
+
+    assert missing.status_code == 401
+    assert wrong.status_code == 401
+    assert malformed.status_code == 401
+    assert token not in missing.text
+    assert token not in wrong.text
+    assert token not in repr(settings)
+    assert correct.status_code == 200
+    assert correct.headers["mcp-session-id"]
+    assert health.status_code == 200
+    assert health.text == "ok"
+
+
+def test_load_settings_uses_lmstash_runtime_contract(monkeypatch) -> None:
+    monkeypatch.setenv("LMSTASH_ALLOWED_HOSTS", '["lmstash.com","provider.example"]')
+    monkeypatch.setenv("LMSTASH_PUBLIC_URL", "https://lmstash.com/apps/example/mcp")
+    monkeypatch.setenv("LMSTASH_ORIGIN_TOKEN", "A" * 43)
+    monkeypatch.setenv("BETFOLIO_ALLOWED_HOSTS", "localhost,dev.example")
+    monkeypatch.setenv("BETFOLIO_OAUTH_RESOURCE", "https://legacy.example/mcp")
+    monkeypatch.setenv("PORT", "8080")
+
+    settings = load_settings()
+
+    assert settings.database_path == Path("/data/betfolio.sqlite3")
+    assert settings.port == 8080
+    assert settings.allowed_hosts == (
+        "lmstash.com",
+        "provider.example",
+        "localhost",
+        "dev.example",
+    )
+    assert settings.mcp_url == "https://lmstash.com/apps/example/mcp"
+    assert settings.resource_identifier == "https://lmstash.com/apps/example/mcp"
+
+
+def test_load_settings_keeps_local_fallbacks_without_lmstash(monkeypatch) -> None:
+    for name in (
+        "LMSTASH_ALLOWED_HOSTS",
+        "LMSTASH_PUBLIC_URL",
+        "LMSTASH_ORIGIN_TOKEN",
+        "BETFOLIO_ALLOWED_HOSTS",
+        "BETFOLIO_DB",
+        "BETFOLIO_HOST",
+        "BETFOLIO_PORT",
+        "BETFOLIO_PUBLIC_BASE_URL",
+        "PORT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = load_settings()
+
+    assert settings.database_path == Path(".betfolio/betfolio.sqlite3")
+    assert settings.host == "127.0.0.1"
+    assert settings.port == 8000
+    assert settings.allowed_hosts == ("127.0.0.1", "localhost", "testserver")
+    assert settings.mcp_url == "http://127.0.0.1:8000/mcp"
+
+
+def test_lmstash_runtime_rejects_malformed_contract_values(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LMSTASH_ALLOWED_HOSTS", "provider.example")
+    malformed = "x" * 5
+
+    with pytest.raises(ValueError, match="LMSTASH_ALLOWED_HOSTS"):
+        load_settings()
+    with pytest.raises(ValueError, match="LMSTASH_ORIGIN_TOKEN"):
+        Settings(database_path=tmp_path / "betfolio.sqlite3", origin_token=malformed)
+
+
 def test_load_settings_defaults_to_non_dev_and_parses_security_env(monkeypatch) -> None:
     monkeypatch.setenv("BETFOLIO_DB", "/data/betfolio.sqlite3")
     monkeypatch.setenv("BETFOLIO_HOST", "0.0.0.0")  # noqa: S104
