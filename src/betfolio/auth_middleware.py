@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import secrets
 from collections.abc import Awaitable, Callable
 from urllib.parse import quote
@@ -35,7 +37,12 @@ class LMStashOriginAuthMiddleware(BaseHTTPMiddleware):
         ):
             return Response(status_code=401)
         request.state.lmstash_origin_authenticated = True
-        return await call_next(request)
+        response = await call_next(request)
+        if 200 <= response.status_code < 300:
+            response.headers["X-LMStash-Origin-Fingerprint"] = _origin_fingerprint(
+                self.settings.origin_token
+            )
+        return response
 
 
 class BetfolioAuthMiddleware(BaseHTTPMiddleware):
@@ -147,6 +154,11 @@ class BetfolioAuthMiddleware(BaseHTTPMiddleware):
 def _is_mcp_path(path: str, settings: Settings) -> bool:
     mcp_path = settings.mcp_path.rstrip("/") or "/"
     return path == mcp_path or path.startswith(f"{mcp_path}/")
+
+
+def _origin_fingerprint(origin_token: str) -> str:
+    digest = hashlib.sha256(origin_token.encode("utf-8")).digest()[:16]
+    return f"v1.{base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')}"
 
 
 def _lmstash_oauth_scopes(request: Request, settings: Settings) -> tuple[str, ...] | None:

@@ -103,6 +103,9 @@ At runtime:
 - `LMSTASH_PUBLIC_URL` is the canonical public MCP resource URL.
 - `LMSTASH_ORIGIN_TOKEN` authenticates gateway traffic through
   `X-LMStash-Origin-Token`; missing or incorrect values receive a generic `401`.
+- Successful origin-authenticated MCP responses include exactly one
+  `X-LMStash-Origin-Fingerprint`: `v1.` plus the unpadded base64url encoding of
+  the first 16 bytes of the origin token's SHA-256 digest. It is absent from failures.
 - After verifying that token, Betfolio accepts only a nonempty, space-delimited
   `X-LMStash-OAuth-Scopes` header containing declared `betfolio.read` and
   `betfolio.write` grants; invalid values receive a generic `401`.

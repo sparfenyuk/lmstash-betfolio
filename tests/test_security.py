@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import StreamingResponse
 from starlette.testclient import TestClient
 
 from betfolio.app import create_app
+from betfolio.auth_middleware import LMStashOriginAuthMiddleware, _origin_fingerprint
 from betfolio.config import Settings, load_settings
 from betfolio.db import Database
 from betfolio.security import CSRF_COOKIE_NAME, CSRF_FORM_FIELD
@@ -135,13 +140,67 @@ def test_lmstash_origin_token_protects_mcp_and_not_health(tmp_path: Path) -> Non
     assert missing.status_code == 401
     assert wrong.status_code == 401
     assert malformed.status_code == 401
+    assert missing.content == wrong.content == malformed.content == b""
+    assert "x-lmstash-origin-fingerprint" not in missing.headers
+    assert "x-lmstash-origin-fingerprint" not in wrong.headers
+    assert "x-lmstash-origin-fingerprint" not in malformed.headers
     assert token not in missing.text
     assert token not in wrong.text
     assert token not in repr(settings)
     assert correct.status_code == 200
     assert correct.headers["mcp-session-id"]
+    assert correct.headers.get_list("x-lmstash-origin-fingerprint") == ["v1.DwBzhbb51LfusnSGBa_hqQ"]
     assert health.status_code == 200
     assert health.text == "ok"
+    assert "x-lmstash-origin-fingerprint" not in health.headers
+
+
+def test_lmstash_origin_fingerprint_has_deterministic_v1_vector() -> None:
+    assert _origin_fingerprint("A" * 43) == "v1.DwBzhbb51LfusnSGBa_hqQ"
+
+
+def test_lmstash_origin_fingerprint_preserves_streaming_response(tmp_path: Path) -> None:
+    token = "A" * 43
+
+    async def stream(request: Request) -> StreamingResponse:
+        async def body() -> AsyncIterator[bytes]:
+            yield b"first "
+            yield b"second"
+
+        return StreamingResponse(body())
+
+    app = Starlette()
+    app.add_route("/mcp", stream)
+    app.add_middleware(
+        LMStashOriginAuthMiddleware,
+        settings=Settings(database_path=tmp_path / "betfolio.sqlite3", origin_token=token),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/mcp", headers={"X-LMStash-Origin-Token": token})
+
+    assert response.status_code == 200
+    assert response.content == b"first second"
+    assert response.headers.get_list("x-lmstash-origin-fingerprint") == [
+        "v1.DwBzhbb51LfusnSGBa_hqQ"
+    ]
+
+
+def test_lmstash_origin_fingerprint_skips_authenticated_non_2xx_response(tmp_path: Path) -> None:
+    token = "A" * 43
+    app = create_app(Settings(database_path=tmp_path / "betfolio.sqlite3", origin_token=token))
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/mcp/not-found",
+            headers={
+                "X-LMStash-Origin-Token": token,
+                "X-LMStash-OAuth-Scopes": "betfolio.read",
+            },
+        )
+
+    assert response.status_code == 404
+    assert "x-lmstash-origin-fingerprint" not in response.headers
 
 
 def test_lmstash_scope_header_requires_verified_declared_scopes(tmp_path: Path) -> None:
